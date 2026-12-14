@@ -1,0 +1,29 @@
+# Render Blueprint. 비밀 값(API 키 등)은 sync: false 로 두었으니 Render 대시보드에서 직접 입력한다.
+services:
+  - type: web
+    name: adaptive-balance-game
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      # 모델은 DECISION.md 에 기록된 값으로 고정한다. 바꾸기 전에 DECISION.md 부터 갱신할 것.
+      - key: LLM_PROVIDER
+        value: openai
+      - key: OPENAI_MODEL
+        value: gpt-6-luna
+      - key: OPENAI_API_KEY
+        sync: false
+      # 아래 둘은 선택. ANTHROPIC_API_KEY 는 LLM_PROVIDER=anthropic 으로 바꿀 때만 쓴다.
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      # /admin/logs?key=... 로 플레이 로그를 볼 때 쓰는 값. 비워 두면 조회가 막힌다(404).
+      - key: ADMIN_KEY
+        sync: false
+      # 플레이 로그를 재배포 후에도 남기려면 Postgres 의 연결 문자열을 넣는다. 없으면 data/events.jsonl 에 쌓이고,
+      # Render 디스크는 재배포 때 지워진다. (무료 Postgres 는 생성 30일 뒤 만료. DECISION.md/PROGRESS.md 참고)
+      # - key: DATABASE_URL
+      #   sync: false
