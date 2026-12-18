@@ -4,6 +4,7 @@
 """
 
 import datetime
+import json
 import os
 import random
 import re
@@ -11,7 +12,7 @@ import threading
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
@@ -318,8 +319,8 @@ class ChatIn(BaseModel):
     messages: list[MsgIn] = Field(min_length=2, max_length=120)
 
 
-@app.post("/api/chat")
-def chat(body: ChatIn):
+def _check_chat(body: ChatIn) -> list[dict]:
+    """/api/chat 과 /api/chat_stream 이 같이 쓰는 검사. 통과하면 사용자 말을 로그에 남기고 호출 횟수를 센다."""
     msgs = [m.model_dump() for m in body.messages]
     if msgs[0]["role"] != "assistant" or msgs[-1]["role"] != "user":
         raise HTTPException(400, "bad order")
@@ -330,6 +331,43 @@ def chat(body: ChatIn):
     store.log(body.sid, "said", {"game_no": body.game_no, "turn": len(msgs), "text": msgs[-1]["content"]})
     if not _under_cap():
         raise HTTPException(503, "daily cap reached")
+    return msgs
+
+
+@app.post("/api/chat_stream")
+def chat_stream(body: ChatIn):
+    """/api/chat 과 같은 일을 하되 답을 줄 단위 JSON(NDJSON)으로 흘려 보낸다.
+
+    {"d": "조각"} 이 여러 번, 끝나면 {"done": true, "reply": "전체 글"}. 실패하면 {"error": true}.
+    """
+    msgs = _check_chat(body)
+
+    def events():
+        parts = []
+        try:
+            for piece in llm.chat_stream(msgs):
+                parts.append(piece)
+                yield json.dumps({"d": piece}, ensure_ascii=False) + "\n"
+        except llm.LLMUnavailable as exc:
+            print(f"[chat_stream] {exc}", flush=True)
+            yield json.dumps({"error": True}) + "\n"
+            return
+        reply = "".join(parts).strip()
+        store.log(body.sid, "reply", {
+            "game_no": body.game_no, "turn": len(msgs) + 1, "text": reply,
+            "provider": llm.provider_name(),
+        })
+        yield json.dumps({"done": True, "reply": reply}, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        events(), media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/chat")
+def chat(body: ChatIn):
+    msgs = _check_chat(body)
     try:
         reply = llm.chat(msgs)
     except llm.LLMUnavailable as exc:

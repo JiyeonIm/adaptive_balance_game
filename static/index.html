@@ -245,6 +245,32 @@ async function post(path, body) {
   return res.json();
 }
 
+// 답을 줄 단위 JSON으로 흘려 받는다. 글이 늘어날 때마다 onText(지금까지 받은 글)를 부르고, 끝나면 전체 글을 돌려준다.
+async function streamChat(body, onText) {
+  const res = await fetch("/api/chat_stream", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!res.ok || !res.body) throw new Error("HTTP " + res.status);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "", acc = "", reply = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      const m = JSON.parse(line);
+      if (m.error) throw new Error("stream error");
+      if (m.d) { acc += m.d; onText(acc); }
+      if (m.done) reply = m.reply;
+    }
+  }
+  if (reply === null) throw new Error("stream ended early");
+  return reply;
+}
+
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -287,11 +313,17 @@ async function send(text, isPick) {
   wait.appendChild(dots);
   $("log").appendChild(wait);
   wait.scrollIntoView({ behavior: "smooth", block: "end" });
+  let shown = wait;  // 지금 화면에 있는 진행자 말풍선. 글이 오는 대로 바뀐다.
   try {
-    const out = await post("/api/chat", { sid: S.sid, game_no: S.gameNo, messages: S.msgs });
-    S.msgs.push({ role: "assistant", content: out.reply });
-    const bubble = hostBubble(out.reply);
-    wait.replaceWith(bubble);
+    const reply = await streamChat({ sid: S.sid, game_no: S.gameNo, messages: S.msgs }, (text) => {
+      const live = hostBubble(text.trimStart());
+      shown.replaceWith(live);
+      shown = live;
+      live.scrollIntoView({ block: "end" });
+    });
+    S.msgs.push({ role: "assistant", content: reply });
+    const bubble = hostBubble(reply);
+    shown.replaceWith(bubble);
     if (isPick) S.picks += 1;
     $("say").value = "";
     renderProgress();
@@ -301,7 +333,7 @@ async function send(text, isPick) {
     bubble.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) {
     S.msgs.pop();
-    wait.replaceWith(el("div", "msg bot", "앗, 답을 못 받았어. 다시 보내줘."));
+    shown.replaceWith(el("div", "msg bot", "앗, 답을 못 받았어. 다시 보내줘."));
   } finally {
     setBusy(false);
   }

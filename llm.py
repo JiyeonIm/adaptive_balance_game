@@ -312,3 +312,57 @@ def chat(messages):
     if not text or not text.strip():
         raise LLMUnavailable("empty reply")
     return text.strip()
+
+
+def chat_stream(messages):
+    """chat()과 같은 요청을 보내되, 모델이 쓰는 글을 조각 단위로 내보낸다. 프롬프트와 모델 설정은 chat()과 같다.
+
+    실패하면 LLMUnavailable. 이미 조각을 내보낸 뒤에 실패할 수도 있으니 부르는 쪽에서 처리한다.
+    """
+    name = provider_name()
+    if name == "mock":
+        raise LLMUnavailable("no provider configured")
+    full = [{"role": "user", "content": raw_prompt()}] + messages
+    got = False
+    try:
+        if name == "openai":
+            from openai import OpenAI
+
+            kwargs = {}
+            effort = os.environ.get("OPENAI_REASONING_EFFORT")
+            if effort:
+                kwargs["reasoning"] = {"effort": effort}
+            stream = OpenAI(timeout=90.0).responses.create(model=OPENAI_MODEL, input=full, stream=True, **kwargs)
+            for event in stream:
+                if event.type == "response.output_text.delta":
+                    if event.delta:
+                        got = got or bool(event.delta.strip())
+                        yield event.delta
+                elif event.type in ("response.failed", "response.incomplete", "error"):
+                    raise LLMUnavailable(f"openai stream ended with {event.type}")
+        else:
+            import anthropic
+
+            kwargs = {}
+            effort = os.environ.get("ANTHROPIC_EFFORT")
+            if effort:
+                kwargs["output_config"] = {"effort": effort}
+            if ANTHROPIC_MODEL in _ANTHROPIC_FALLBACK_MODELS:
+                kwargs["betas"] = ["server-side-fallback-2026-07-01"]
+                kwargs["fallbacks"] = "default"
+            with anthropic.Anthropic(timeout=90.0).beta.messages.stream(
+                model=ANTHROPIC_MODEL, max_tokens=4000, messages=full, **kwargs
+            ) as stream:
+                for piece in stream.text_stream:
+                    if piece:
+                        got = got or bool(piece.strip())
+                        yield piece
+                final = stream.get_final_message()
+            if final.stop_reason == "refusal":
+                raise LLMUnavailable("anthropic declined the request")
+    except LLMUnavailable:
+        raise
+    except Exception as exc:
+        raise LLMUnavailable(f"{name}: {type(exc).__name__}: {exc}") from exc
+    if not got:
+        raise LLMUnavailable("empty reply")
