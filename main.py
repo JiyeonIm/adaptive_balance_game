@@ -8,6 +8,7 @@ import os
 import random
 import re
 import threading
+import time
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
@@ -316,6 +317,9 @@ class ChatIn(BaseModel):
     sid: str = Field(min_length=8, max_length=64)
     game_no: int = Field(default=1, ge=1, le=50)
     messages: list[MsgIn] = Field(min_length=2, max_length=120)
+    # 속도 측정용. 브라우저가 재서 보낸다. 없어도 된다(첫 메시지, 옛 화면).
+    think_ms: int | None = Field(default=None, ge=0, le=86_400_000)      # 직전 답이 뜬 뒤 이 말을 보내기까지
+    prev_wait_ms: int | None = Field(default=None, ge=0, le=86_400_000)  # 직전 요청을 보내고 답이 뜰 때까지
 
 
 @app.post("/api/chat")
@@ -327,16 +331,28 @@ def chat(body: ChatIn):
         raise HTTPException(400, "roles must alternate")
     if any(m["role"] == "user" and len(m["content"]) > 300 for m in msgs):
         raise HTTPException(400, "message too long")
-    store.log(body.sid, "said", {"game_no": body.game_no, "turn": len(msgs), "text": msgs[-1]["content"]})
+    store.log(body.sid, "said", {
+        "game_no": body.game_no, "turn": len(msgs), "text": msgs[-1]["content"],
+        "think_ms": body.think_ms, "prev_wait_ms": body.prev_wait_ms,
+    })
     if not _under_cap():
         raise HTTPException(503, "daily cap reached")
+    started = time.perf_counter()
     try:
         reply = llm.chat(msgs)
     except llm.LLMUnavailable as exc:
         print(f"[chat] {exc}", flush=True)
+        store.log(body.sid, "error", {
+            "game_no": body.game_no, "turn": len(msgs) + 1,
+            "ms": round((time.perf_counter() - started) * 1000), "reason": str(exc)[:200],
+        })
         raise HTTPException(503, "model unavailable")
+    provider = llm.provider_name()
     store.log(body.sid, "reply", {
         "game_no": body.game_no, "turn": len(msgs) + 1, "text": reply,
-        "provider": llm.provider_name(),
+        "provider": provider,
+        "model": llm.OPENAI_MODEL if provider == "openai" else llm.ANTHROPIC_MODEL,
+        "ms": round((time.perf_counter() - started) * 1000),  # 모델을 부른 시간
+        "chars": len(reply),
     })
     return {"reply": reply}

@@ -233,7 +233,11 @@ const S = {
   topics: [],
   sid: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)),
   gameNo: 1, msgs: [], picks: 0, busy: false,
+  shownAt: null,   // 진행자 글이 화면에 뜬 시각(속도 측정용)
+  lastWait: null,  // 직전 요청을 보내고 답이 뜰 때까지 걸린 ms
 };
+
+const HOUR_MS = 3600000;
 
 function show(id) {
   for (const s of ["start", "game", "bye"]) $(s).hidden = (s !== id);
@@ -287,8 +291,17 @@ async function send(text, isPick) {
   wait.appendChild(dots);
   $("log").appendChild(wait);
   wait.scrollIntoView({ behavior: "smooth", block: "end" });
+  const sentAt = performance.now();
+  // 속도 측정: 직전 답이 뜬 뒤 이 말을 보내기까지(고민한 시간), 직전 요청이 답을 받기까지 걸린 시간.
+  const timing = {};
+  if (S.shownAt !== null) timing.think_ms = Math.min(Math.round(sentAt - S.shownAt), HOUR_MS);
+  if (S.lastWait !== null) timing.prev_wait_ms = Math.min(S.lastWait, HOUR_MS);
+  S.shownAt = null;
+  S.lastWait = null;
   try {
-    const out = await post("/api/chat", { sid: S.sid, game_no: S.gameNo, messages: S.msgs });
+    const out = await post("/api/chat", { sid: S.sid, game_no: S.gameNo, messages: S.msgs, ...timing });
+    S.lastWait = Math.round(performance.now() - sentAt);
+    S.shownAt = performance.now();
     S.msgs.push({ role: "assistant", content: out.reply });
     const bubble = hostBubble(out.reply);
     wait.replaceWith(bubble);
